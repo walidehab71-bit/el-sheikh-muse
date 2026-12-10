@@ -1367,6 +1367,14 @@
   });
   $("adminClear").addEventListener("click", function(){
     try { localStorage.removeItem(ORDERS_KEY); } catch(e){}
+    if (window.SHEIKH_API && window.SHEIKH_CODE){
+      fetch(window.SHEIKH_API + "/orders/clear", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code: window.SHEIKH_CODE })
+      }).then(function(){ renderAdmin(); toast("اتمسحت كل الطلبات"); })
+        .catch(function(){ renderAdmin(); toast("مش قادرين نمسح الطلبات دلوقتي"); });
+      return;
+    }
     renderAdmin();
     toast("اتمسحت كل الطلبات من الجهاز ده");
   });
