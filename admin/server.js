@@ -1,0 +1,217 @@
+const express = require('express');
+
+const app = express();
+app.use(express.json({ limit: '64kb' }));
+
+const ADMIN_CODE = process.env.ADMIN_CODE || '';
+const DATABASE_URL = process.env.DATABASE_URL || '';
+let pool = null;
+
+function checkCode(code) {
+  return !!ADMIN_CODE && String(code || '') === ADMIN_CODE;
+}
+
+async function initDb() {
+  if (!DATABASE_URL) return;
+  const { Pool } = require('pg');
+  pool = new Pool({
+    connectionString: DATABASE_URL,
+    ssl: DATABASE_URL.includes('sslmode=require') ? { rejectUnauthorized: false } : undefined
+  });
+  await pool.query('SELECT 1 FROM el_sheikh_orders LIMIT 1');
+}
+
+const PAGE = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<meta name="robots" content="noindex, nofollow" />
+<title>طلبات الشيخ</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;800;900&display=swap" rel="stylesheet" />
+<style>
+  :root{ --line:rgba(255,255,255,.16); --muted:#9d968a; --accent:#ffb300; --red:#ee3a14; }
+  *{ box-sizing:border-box; }
+  body{ margin:0; background:#000; color:#f6f2e9; font-family:Cairo,system-ui,sans-serif; padding:18px 14px 44px; }
+  header{ max-width:720px; margin:0 auto 16px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  h1{ font-size:22px; font-weight:900; margin:0; }
+  .tag{ font-size:12.5px; color:var(--muted); }
+  .wrap{ max-width:720px; margin:0 auto; }
+  .card{ border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:12px; background:#080808; }
+  .gate{ max-width:420px; margin:8vh auto 0; text-align:center; }
+  .gate p{ color:var(--muted); font-size:14.5px; line-height:1.8; margin:0 0 14px; }
+  label{ display:block; text-align:start; font-size:13px; font-weight:800; color:var(--muted); margin-bottom:6px; }
+  input{ width:100%; min-height:48px; border-radius:10px; border:1px solid var(--line); background:#000; color:#f6f2e9; font-family:inherit; font-size:17px; padding:0 12px; }
+  input:focus{ outline:none; border-color:var(--accent); }
+  button{ font-family:inherit; min-height:46px; border-radius:10px; border:1px solid var(--line); background:#000; color:#f6f2e9; font-size:15px; font-weight:800; cursor:pointer; padding:0 16px; }
+  .primary{ width:100%; margin-top:12px; background:var(--accent); color:#140e00; border-color:var(--accent); }
+  .bar{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:14px; }
+  .cnt{ font-weight:900; font-size:15.5px; }
+  .cnt b{ color:var(--accent); }
+  .ord{ border:1px solid var(--line); border-radius:12px; padding:12px 14px; margin-bottom:10px; background:#070707; }
+  .ord-top{ display:flex; justify-content:space-between; gap:8px; font-weight:900; margin-bottom:6px; }
+  .ord-top .num{ color:var(--accent); }
+  .ord-top .time{ color:var(--muted); font-size:13px; font-weight:600; }
+  .cust{ margin:0 0 8px; font-size:15px; }
+  .cust a{ color:var(--accent); text-decoration:none; }
+  .items{ list-style:none; margin:0; padding:0; font-size:14.5px; }
+  .items li{ display:flex; justify-content:space-between; gap:10px; padding:5px 0; border-top:1px solid rgba(255,255,255,.07); }
+  .items li:first-child{ border-top:none; }
+  .err{ color:var(--red); font-weight:800; font-size:14px; min-height:20px; margin:10px 0 0; }
+  .empty{ color:var(--muted); text-align:center; padding:30px 10px; border:1px dashed var(--line); border-radius:12px; line-height:1.9; font-size:15px; }
+  .note{ color:var(--muted); font-size:13px; line-height:1.8; margin:14px 0 0; }
+  .hide{ display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>طلبات الشيخ</h1>
+  <span class="tag">صفحة صاحب المحل</span>
+</header>
+<div class="wrap">
+  <section id="gate" class="card gate">
+    <p>اكتب كود صاحب المحل عشان تشوف الطلبات اللي جاية من الموقع.</p>
+    <label for="code">الكود</label>
+    <input id="code" type="password" autocomplete="current-password" placeholder="********" />
+    <button class="primary" id="enter" type="button">دخول</button>
+    <p class="err" id="err"></p>
+  </section>
+
+  <section id="panel" class="hide">
+    <div class="bar">
+      <span class="cnt">عدد الطلبات: <b id="count">0</b></span>
+      <button id="refresh" type="button">تحديث</button>
+      <button id="clear" type="button">مسح الكل</button>
+      <button id="logout" type="button">خروج</button>
+    </div>
+    <div id="list"></div>
+    <p class="note">الطلبات دي محفوظة في قاعدة بيانات الموقع، فأي طلب بيتأكد من أي موبايل بيوصل هنا. الصفحة بتحدّث لوحدها كل دقيقة.</p>
+  </section>
+</div>
+<script>
+(function(){
+  var code = "";
+  function $(id){ return document.getElementById(id); }
+  function esc(s){
+    return String(s == null ? "" : s)
+      .split("&").join("&amp;")
+      .split("<").join("&lt;")
+      .split(">").join("&gt;")
+      .split('"').join("&quot;");
+  }
+  function fmt(ts){
+    try {
+      return new Date(ts).toLocaleString("ar-EG", { timeZone:"Africa/Cairo", day:"numeric", month:"short", hour:"numeric", minute:"2-digit" });
+    } catch(e){ return ""; }
+  }
+  function draw(orders){
+    $("count").textContent = orders.length;
+    var box = $("list");
+    box.innerHTML = "";
+    if (!orders.length){
+      box.innerHTML = '<div class="empty">مفيش طلبات لسه.<br/>أول ما عميل يأكد طلبه هيظهر هنا.</div>';
+      return;
+    }
+    orders.forEach(function(o){
+      var el = document.createElement("article");
+      el.className = "ord";
+      var items = (o.items || []).map(function(it){
+        return '<li><span>' + esc(it.name) + " × " + it.qty + '</span><span>' + (it.price * it.qty) + " جنيه</span></li>";
+      }).join("");
+      el.innerHTML = '<div class="ord-top"><span class="num">#' + o.order_no + '</span>' +
+        '<span class="time">' + fmt(o.created_at) + '</span>' +
+        '<span>' + o.total + " جنيه</span></div>" +
+        '<p class="cust">' + esc(o.name) + ' · <a href="tel:' + esc(o.phone) + '">' + esc(o.phone) + '</a></p>' +
+        '<ul class="items">' + items + '</ul>';
+      box.appendChild(el);
+    });
+  }
+  function load(){
+    fetch("/api/orders?code=" + encodeURIComponent(code)).then(function(r){
+      if (r.status === 401) throw "auth";
+      if (!r.ok) throw "other";
+      return r.json();
+    }).then(function(d){ draw(d.orders || []); })
+      .catch(function(e){
+        if (e === "auth"){ logout(); $("err").textContent = "الكود اتغير — اكتبه تاني."; }
+        else { $("list").innerHTML = '<div class="empty">مش قادر أجيب الطلبات دلوقتي — جرّب «تحديث».</div>'; }
+      });
+  }
+  function logout(){
+    code = "";
+    $("panel").classList.add("hide");
+    $("gate").classList.remove("hide");
+    $("code").value = "";
+  }
+  $("enter").addEventListener("click", function(){
+    var c = $("code").value;
+    if (!c){ $("err").textContent = "اكتب الكود."; return; }
+    fetch("/api/admin/login", { method:"POST", headers:{ "content-type":"application/json" }, body: JSON.stringify({ code:c }) })
+      .then(function(r){ if (!r.ok) throw 0; return r.json(); })
+      .then(function(){
+        code = c;
+        $("err").textContent = "";
+        $("code").value = "";
+        $("gate").classList.add("hide");
+        $("panel").classList.remove("hide");
+        load();
+      })
+      .catch(function(){ $("err").textContent = "الكود غلط — حاول تاني."; });
+  });
+  $("code").addEventListener("keydown", function(e){ if (e.key === "Enter") $("enter").click(); });
+  $("refresh").addEventListener("click", load);
+  $("logout").addEventListener("click", logout);
+  $("clear").addEventListener("click", function(){
+    if (!confirm("هتمسح كل الطلبات من قاعدة البيانات. متأكد؟")) return;
+    fetch("/api/orders/clear", { method:"POST", headers:{ "content-type":"application/json" }, body: JSON.stringify({ code:code }) })
+      .then(function(r){ if (!r.ok) throw 0; return r.json(); })
+      .then(function(){ load(); })
+      .catch(function(){ alert("مش قادر أمسح الطلبات دلوقتي."); });
+  });
+  setInterval(function(){ if (code) load(); }, 60000);
+})();
+</script>
+</body>
+</html>`;
+
+app.get('/', (req, res) => res.type('html').send(PAGE));
+
+app.post('/api/admin/login', (req, res) => {
+  if (checkCode((req.body || {}).code)) return res.json({ ok: true });
+  res.status(401).json({ error: 'wrong code' });
+});
+
+app.get('/api/orders', async (req, res) => {
+  if (!checkCode(req.query.code)) return res.status(401).json({ error: 'auth required' });
+  if (!pool) return res.status(503).json({ error: 'no database configured' });
+  try {
+    const r = await pool.query(
+      `SELECT order_no, name, phone, items, total, mode, address, notes, created_at
+       FROM el_sheikh_orders ORDER BY id DESC LIMIT 500`);
+    res.json({ orders: r.rows });
+  } catch (e) {
+    console.error('list failed', e.message);
+    res.status(500).json({ error: 'list failed' });
+  }
+});
+
+app.post('/api/orders/clear', async (req, res) => {
+  if (!checkCode((req.body || {}).code)) return res.status(401).json({ error: 'auth required' });
+  if (!pool) return res.status(503).json({ error: 'no database configured' });
+  try {
+    const r = await pool.query('DELETE FROM el_sheikh_orders');
+    res.json({ ok: true, deleted: r.rowCount });
+  } catch (e) {
+    console.error('clear failed', e.message);
+    res.status(500).json({ error: 'clear failed' });
+  }
+});
+
+app.get('/healthz', (req, res) => res.json({ ok: true, db: !!pool }));
+
+const port = process.env.PORT || 3000;
+initDb()
+  .catch(e => console.error('db init failed', e.message))
+  .finally(() => app.listen(port, () => console.log('admin listening on ' + port)));
