@@ -30,6 +30,22 @@ async function initDb() {
     created_at timestamptz NOT NULL DEFAULT now()
   )`);
   await pool.query(`CREATE SEQUENCE IF NOT EXISTS el_sheikh_order_no_seq START 1001`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS el_sheikh_orders_backup (
+    id serial PRIMARY KEY,
+    taken_at timestamptz NOT NULL DEFAULT now(),
+    order_count integer NOT NULL,
+    payload jsonb NOT NULL
+  )`);
+  try {
+    const lastB = await pool.query('SELECT taken_at FROM el_sheikh_orders_backup ORDER BY id DESC LIMIT 1');
+    const lastMs = lastB.rows[0] ? new Date(lastB.rows[0].taken_at).getTime() : 0;
+    if (Date.now() - lastMs > 20 * 3600 * 1000) {
+      const all = await pool.query('SELECT * FROM el_sheikh_orders ORDER BY id');
+      if (all.rows.length) {
+        await pool.query('INSERT INTO el_sheikh_orders_backup (order_count, payload) VALUES ($1, $2)', [all.rows.length, JSON.stringify(all.rows)]);
+      }
+    }
+  } catch (e) { console.error('backup failed', e.message); }
 }
 
 function checkCode(code) {
