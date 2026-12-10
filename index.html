@@ -776,7 +776,7 @@
     </div>
 
     <div id="adminBody" style="display:none">
-      <p class="admin-note"><b>تنبيه مهم:</b> الطلبات اللي بتظهر هنا محفوظة على نفس الجهاز والمتصفح ده بس. طلبات العملاء اللي بيطلبوا من تليفوناتهم <b>مش بتوصل للصفحة دي</b> — العميل بيبعت طلبه للمطعم بنفسه بالواتساب أو بالنسخ بعد التأكيد.</p>
+      <p class="admin-note"><b>تنبيه:</b> الطلبات اللي بتظهر هنا محفوظة في قاعدة بيانات الموقع، فأي طلب بيتأكد من أي موبايل أو متصفح بيوصل هنا. دوس «تحديث» عشان تشوف أحدث الطلبات.</p>
       <div class="admin-bar">
         <span class="cnt">عدد الطلبات هنا: <b id="adminCount">0</b></span>
         <button class="ghost-btn" id="adminRefresh" type="button" style="min-height:44px;padding:8px 18px">تحديث</button>
@@ -1138,6 +1138,11 @@
             items: (order.items || []).map(function(it){ return { name: it.name, qty: it.qty, price: it.price }; }),
             mode: order.mode || "", address: order.address || "", notes: order.notes || ""
           })
+        }).then(function(r){ return r.json(); }).then(function(d){
+          if (d && d.order_no){
+            order.num = String(d.order_no);
+            if (lastOrder === order){ var el = document.getElementById("confNum"); if (el) el.textContent = "#" + order.num; }
+          }
         }).catch(function(){});
       } catch(e){}
     }
