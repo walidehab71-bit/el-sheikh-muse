@@ -84,7 +84,8 @@ app.get('/api/orders', async (req, res) => {
 
 app.get('/admin', (req, res) => {
   let html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
-  html = html.replace('</body>', '<script>window.addEventListener("load",function(){try{openAdmin();}catch(e){}});</script></body>');
+  const boot = '<script>window.addEventListener("load",function(){try{openAdmin();}catch(e){}setTimeout(function(){var o=document.getElementById("adminOverlay");if(!o||!o.classList.contains("open")){location.hash="#/sheikh-control-763e";}},400);});</script></body>';
+  html = html.replace('</body>', boot);
   res.type('html').send(html);
 });
 
