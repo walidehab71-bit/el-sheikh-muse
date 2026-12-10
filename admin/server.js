@@ -26,7 +26,7 @@ async function ensureBackup(force) {
   const last = await pool.query('SELECT taken_at FROM el_sheikh_orders_backup ORDER BY id DESC LIMIT 1');
   const lastMs = last.rows[0] ? new Date(last.rows[0].taken_at).getTime() : 0;
   if (!force && Date.now() - lastMs < 20 * 3600 * 1000) return null;
-  const orders = await pool.query('SELECT * FROM el_sheikh_orders ORDER BY id');
+  const orders = await pool.query('SELECT * FROM el_sheikh_orders ORDER BY order_no');
   if (!orders.rows.length) return null;
   const ins = await pool.query(
     'INSERT INTO el_sheikh_orders_backup (order_count, payload) VALUES ($1, $2) RETURNING id, taken_at, order_count',
@@ -261,7 +261,7 @@ app.get('/api/orders', async (req, res) => {
   try {
     const r = await pool.query(
       `SELECT order_no, name, phone, items, total, mode, address, notes, created_at
-       FROM el_sheikh_orders ORDER BY id DESC LIMIT 500`);
+       FROM el_sheikh_orders ORDER BY order_no DESC LIMIT 500`);
     res.json({ orders: r.rows });
   } catch (e) {
     console.error('list failed', e.message);
@@ -280,7 +280,7 @@ app.get('/api/orders/export', async (req, res) => {
   try {
     const r = await pool.query(
       `SELECT order_no, name, phone, items, total, mode, address, notes, created_at
-       FROM el_sheikh_orders ORDER BY id DESC LIMIT 10000`);
+       FROM el_sheikh_orders ORDER BY order_no DESC LIMIT 10000`);
     const lines = ['\uFEFF' + ['رقم الطلب', 'الاسم', 'الموبايل', 'الطلب', 'الإجمالي', 'طريقة الاستلام', 'العنوان', 'ملاحظات', 'التاريخ'].map(csvCell).join(',')];
     r.rows.forEach(o => {
       const items = (o.items || []).map(it => it.name + ' × ' + it.qty + ' = ' + (it.price * it.qty)).join(' | ');
