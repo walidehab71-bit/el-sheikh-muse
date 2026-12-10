@@ -83,11 +83,12 @@ const PAGE = `<!doctype html>
     <div class="bar">
       <span class="cnt">عدد الطلبات: <b id="count">0</b></span>
       <button id="refresh" type="button">تحديث</button>
+      <button id="export" type="button">تصدير الطلبات (CSV)</button>
       <button id="clear" type="button">مسح الكل</button>
       <button id="logout" type="button">خروج</button>
     </div>
     <div id="list"></div>
-    <p class="note">الطلبات دي محفوظة في قاعدة بيانات الموقع، فأي طلب بيتأكد من أي موبايل بيوصل هنا. الصفحة بتحدّث لوحدها كل دقيقة.</p>
+    <p class="note">الطلبات دي محفوظة في قاعدة بيانات الموقع، فأي طلب بيتأكد من أي موبايل بيوصل هنا. الصفحة بتحدّث لوحدها كل دقيقة، وزرار التصدير بينزّل كل الطلبات في ملف تفتحه بإكسل.</p>
   </section>
 </div>
 <script>
@@ -162,6 +163,10 @@ const PAGE = `<!doctype html>
   });
   $("code").addEventListener("keydown", function(e){ if (e.key === "Enter") $("enter").click(); });
   $("refresh").addEventListener("click", load);
+  $("export").addEventListener("click", function(){
+    if (!code){ return; }
+    window.location.href = "/api/orders/export?code=" + encodeURIComponent(code);
+  });
   $("logout").addEventListener("click", logout);
   $("clear").addEventListener("click", function(){
     if (!confirm("هتمسح كل الطلبات من قاعدة البيانات. متأكد؟")) return;
@@ -194,6 +199,34 @@ app.get('/api/orders', async (req, res) => {
   } catch (e) {
     console.error('list failed', e.message);
     res.status(500).json({ error: 'list failed' });
+  }
+});
+
+function csvCell(v) {
+  const t = String(v == null ? '' : v).replace(/"/g, '""');
+  return '"' + t + '"';
+}
+
+app.get('/api/orders/export', async (req, res) => {
+  if (!checkCode(req.query.code)) return res.status(401).json({ error: 'auth required' });
+  if (!pool) return res.status(503).json({ error: 'no database configured' });
+  try {
+    const r = await pool.query(
+      `SELECT order_no, name, phone, items, total, mode, address, notes, created_at
+       FROM el_sheikh_orders ORDER BY id DESC LIMIT 10000`);
+    const lines = ['\uFEFF' + ['رقم الطلب', 'الاسم', 'الموبايل', 'الطلب', 'الإجمالي', 'طريقة الاستلام', 'العنوان', 'ملاحظات', 'التاريخ'].map(csvCell).join(',')];
+    r.rows.forEach(o => {
+      const items = (o.items || []).map(it => it.name + ' × ' + it.qty + ' = ' + (it.price * it.qty)).join(' | ');
+      const when = o.created_at ? new Date(o.created_at).toLocaleString('ar-EG', { timeZone: 'Africa/Cairo' }) : '';
+      lines.push([o.order_no, o.name, o.phone, items, o.total, o.mode, o.address, o.notes, when].map(csvCell).join(','));
+    });
+    const stamp = new Date().toISOString().slice(0, 10);
+    res.setHeader('content-type', 'text/csv; charset=utf-8');
+    res.setHeader('content-disposition', 'attachment; filename="el-sheikh-orders-' + stamp + '.csv"');
+    res.send(lines.join('\r\n'));
+  } catch (e) {
+    console.error('export failed', e.message);
+    res.status(500).json({ error: 'export failed' });
   }
 });
 
