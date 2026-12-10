@@ -11,6 +11,30 @@ function checkCode(code) {
   return !!ADMIN_CODE && String(code || '') === ADMIN_CODE;
 }
 
+async function ensureBackupTable() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS el_sheikh_orders_backup (
+    id serial PRIMARY KEY,
+    taken_at timestamptz NOT NULL DEFAULT now(),
+    order_count integer NOT NULL,
+    payload jsonb NOT NULL
+  )`);
+}
+
+async function ensureBackup(force) {
+  if (!pool) return null;
+  await ensureBackupTable();
+  const last = await pool.query('SELECT taken_at FROM el_sheikh_orders_backup ORDER BY id DESC LIMIT 1');
+  const lastMs = last.rows[0] ? new Date(last.rows[0].taken_at).getTime() : 0;
+  if (!force && Date.now() - lastMs < 20 * 3600 * 1000) return null;
+  const orders = await pool.query('SELECT * FROM el_sheikh_orders ORDER BY id');
+  if (!orders.rows.length) return null;
+  const ins = await pool.query(
+    'INSERT INTO el_sheikh_orders_backup (order_count, payload) VALUES ($1, $2) RETURNING id, taken_at, order_count',
+    [orders.rows.length, JSON.stringify(orders.rows)]
+  );
+  return ins.rows[0];
+}
+
 async function initDb() {
   if (!DATABASE_URL) return;
   const { Pool } = require('pg');
@@ -19,6 +43,7 @@ async function initDb() {
     ssl: DATABASE_URL.includes('sslmode=require') ? { rejectUnauthorized: false } : undefined
   });
   await pool.query('SELECT 1 FROM el_sheikh_orders LIMIT 1');
+  await ensureBackup().catch(e => console.error('backup failed', e.message));
 }
 
 const PAGE = `<!doctype html>
@@ -62,6 +87,7 @@ const PAGE = `<!doctype html>
   .err{ color:var(--red); font-weight:800; font-size:14px; min-height:20px; margin:10px 0 0; }
   .empty{ color:var(--muted); text-align:center; padding:30px 10px; border:1px dashed var(--line); border-radius:12px; line-height:1.9; font-size:15px; }
   .note{ color:var(--muted); font-size:13px; line-height:1.8; margin:14px 0 0; }
+  .bk-actions{ display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
   .hide{ display:none !important; }
 </style>
 </head>
@@ -84,11 +110,13 @@ const PAGE = `<!doctype html>
       <span class="cnt">عدد الطلبات: <b id="count">0</b></span>
       <button id="refresh" type="button">تحديث</button>
       <button id="export" type="button">تصدير الطلبات (CSV)</button>
+      <button id="backup" type="button">النسخ الاحتياطية</button>
       <button id="clear" type="button">مسح الكل</button>
       <button id="logout" type="button">خروج</button>
     </div>
     <div id="list"></div>
-    <p class="note">الطلبات دي محفوظة في قاعدة بيانات الموقع، فأي طلب بيتأكد من أي موبايل بيوصل هنا. الصفحة بتحدّث لوحدها كل دقيقة، وزرار التصدير بينزّل كل الطلبات في ملف تفتحه بإكسل.</p>
+    <div id="backups" class="hide"></div>
+    <p class="note">الطلبات دي محفوظة في قاعدة بيانات الموقع، فأي طلب بيتأكد من أي موبايل بيوصل هنا. الصفحة بتحدّث لوحدها كل دقيقة. زرار التصدير بينزّل كل الطلبات في ملف تفتحه بإكسل، وزرار النسخ الاحتياطية فيه نسخة محفوظة بتتعمل لوحدها كل يوم وتقدر ترجّع بيها أي طلبات اتمسحت.</p>
   </section>
 </div>
 <script>
@@ -168,6 +196,45 @@ const PAGE = `<!doctype html>
     window.location.href = "/api/orders/export?code=" + encodeURIComponent(code);
   });
   $("logout").addEventListener("click", logout);
+
+  $("backup").addEventListener("click", function(){
+    var box = $("backups");
+    if (!box.classList.contains("hide")){ box.classList.add("hide"); return; }
+    box.classList.remove("hide");
+    box.innerHTML = '<div class="empty">بحمّل النسخ…</div>';
+    fetch("/api/backups?code=" + encodeURIComponent(code)).then(function(r){
+      if (r.status === 401) throw "auth";
+      if (!r.ok) throw "other";
+      return r.json();
+    }).then(function(d){
+      var rows = d.backups || [];
+      if (!rows.length){ box.innerHTML = '<div class="empty">لسه مفيش نسخ محفوظة. النسخة بتتعمل لوحدها كل يوم.</div>'; return; }
+      box.innerHTML = rows.map(function(b){
+        return '<article class="ord"><div class="ord-top"><span class="num">نسخة #' + b.id + '</span>' +
+          '<span class="time">' + fmt(b.taken_at) + '</span><span>' + b.order_count + ' طلب</span></div>' +
+          '<div class="bk-actions"><button type="button" data-restore="' + b.id + '">رجّع الطلبات دي</button>' +
+          '<button type="button" data-dl="' + b.id + '">نزّل CSV</button></div></article>';
+      }).join("");
+      Array.prototype.forEach.call(box.querySelectorAll("[data-restore]"), function(btn){
+        btn.addEventListener("click", function(){
+          if (!confirm("هرجّع الطلبات اللي في النسخة دي. الطلبات الموجودة مش هتتأثر. متأكد؟")) return;
+          fetch("/api/backups/restore", { method:"POST", headers:{ "content-type":"application/json" }, body: JSON.stringify({ code:code, id:Number(btn.getAttribute("data-restore")) }) })
+            .then(function(r){ if (!r.ok) throw 0; return r.json(); })
+            .then(function(d){ alert("تم. رجعت " + d.added + " طلب."); load(); })
+            .catch(function(){ alert("مش قادر أرجّع النسخة دلوقتي."); });
+        });
+      });
+      Array.prototype.forEach.call(box.querySelectorAll("[data-dl]"), function(btn){
+        btn.addEventListener("click", function(){
+          window.location.href = "/api/backups/export?code=" + encodeURIComponent(code) + "&id=" + btn.getAttribute("data-dl");
+        });
+      });
+    }).catch(function(e){
+      if (e === "auth"){ logout(); $("err").textContent = "الكود اتغير — اكتبه تاني."; }
+      else { box.innerHTML = '<div class="empty">مش قادر أجيب النسخ دلوقتي.</div>'; }
+    });
+  });
+
   $("clear").addEventListener("click", function(){
     if (!confirm("هتمسح كل الطلبات من قاعدة البيانات. متأكد؟")) return;
     fetch("/api/orders/clear", { method:"POST", headers:{ "content-type":"application/json" }, body: JSON.stringify({ code:code }) })
@@ -230,6 +297,76 @@ app.get('/api/orders/export', async (req, res) => {
   }
 });
 
+function snapshotCsv(rows) {
+  const head = ['﻿' + ['رقم الطلب', 'الاسم', 'الموبايل', 'الطلب', 'الإجمالي', 'طريقة الاستلام', 'العنوان', 'ملاحظات', 'التاريخ'].map(csvCell).join(',')];
+  rows.forEach(o => {
+    const items = (o.items || []).map(it => it.name + ' × ' + it.qty + ' = ' + (it.price * it.qty)).join(' | ');
+    const when = o.created_at ? new Date(o.created_at).toLocaleString('ar-EG', { timeZone: 'Africa/Cairo' }) : '';
+    head.push([o.order_no, o.name, o.phone, items, o.total, o.mode, o.address, o.notes, when].map(csvCell).join(','));
+  });
+  return head.join('\r\n');
+}
+
+app.get('/api/backups', async (req, res) => {
+  if (!checkCode(req.query.code)) return res.status(401).json({ error: 'auth required' });
+  if (!pool) return res.status(503).json({ error: 'no database configured' });
+  try {
+    await ensureBackupTable();
+    const r = await pool.query('SELECT id, taken_at, order_count FROM el_sheikh_orders_backup ORDER BY id DESC LIMIT 60');
+    res.json({ backups: r.rows });
+  } catch (e) {
+    console.error('backups list failed', e.message);
+    res.status(500).json({ error: 'backups list failed' });
+  }
+});
+
+app.get('/api/backups/export', async (req, res) => {
+  if (!checkCode(req.query.code)) return res.status(401).json({ error: 'auth required' });
+  if (!pool) return res.status(503).json({ error: 'no database configured' });
+  try {
+    const id = Number(req.query.id);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'bad id' });
+    const r = await pool.query('SELECT payload, taken_at FROM el_sheikh_orders_backup WHERE id = $1', [id]);
+    if (!r.rows[0]) return res.status(404).json({ error: 'not found' });
+    const stamp = new Date(r.rows[0].taken_at).toISOString().slice(0, 10);
+    res.setHeader('content-type', 'text/csv; charset=utf-8');
+    res.setHeader('content-disposition', 'attachment; filename="el-sheikh-backup-' + stamp + '.csv"');
+    res.send(snapshotCsv(r.rows[0].payload || []));
+  } catch (e) {
+    console.error('backup export failed', e.message);
+    res.status(500).json({ error: 'backup export failed' });
+  }
+});
+
+app.post('/api/backups/restore', async (req, res) => {
+  const b = req.body || {};
+  if (!checkCode(b.code)) return res.status(401).json({ error: 'auth required' });
+  if (!pool) return res.status(503).json({ error: 'no database configured' });
+  try {
+    const id = Number(b.id);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'bad id' });
+    const r = await pool.query('SELECT payload FROM el_sheikh_orders_backup WHERE id = $1', [id]);
+    if (!r.rows[0]) return res.status(404).json({ error: 'not found' });
+    const rows = r.rows[0].payload || [];
+    let added = 0;
+    for (const o of rows) {
+      const ins = await pool.query(
+        `INSERT INTO el_sheikh_orders (order_no, name, phone, items, total, mode, address, notes, client_num, created_at)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
+         WHERE NOT EXISTS (SELECT 1 FROM el_sheikh_orders WHERE order_no = $1)`,
+        [o.order_no, o.name, o.phone, JSON.stringify(o.items || []), o.total, o.mode, o.address, o.notes, o.client_num, o.created_at]
+      );
+      added += ins.rowCount || 0;
+    }
+    await pool.query(`SELECT setval('el_sheikh_order_no_seq', GREATEST((SELECT COALESCE(MAX(order_no),1000) FROM el_sheikh_orders), 1000))`);
+    res.json({ ok: true, added: added, snapshot_rows: rows.length });
+  } catch (e) {
+    console.error('restore failed', e.message);
+    res.status(500).json({ error: 'restore failed' });
+  }
+});
+
+
 app.post('/api/orders/clear', async (req, res) => {
   if (!checkCode((req.body || {}).code)) return res.status(401).json({ error: 'auth required' });
   if (!pool) return res.status(503).json({ error: 'no database configured' });
@@ -248,3 +385,4 @@ const port = process.env.PORT || 3000;
 initDb()
   .catch(e => console.error('db init failed', e.message))
   .finally(() => app.listen(port, () => console.log('admin listening on ' + port)));
+setInterval(() => ensureBackup().catch(e => console.error('backup failed', e.message)), 6 * 3600 * 1000);
