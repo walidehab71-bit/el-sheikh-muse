@@ -63,48 +63,13 @@ app.post('/api/order', async (req, res) => {
   }
 });
 
-app.post('/api/admin/login', (req, res) => {
-  if (checkCode((req.body || {}).code)) return res.json({ ok: true });
-  res.status(401).json({ error: 'wrong code' });
-});
-
-app.get('/api/orders', async (req, res) => {
-  if (!checkCode(req.query.code)) return res.status(401).json({ error: 'auth required' });
-  if (!pool) return res.status(503).json({ error: 'no database configured' });
-  try {
-    const r = await pool.query(
-      `SELECT order_no, name, phone, items, total, mode, address, notes, created_at
-       FROM el_sheikh_orders ORDER BY id DESC LIMIT 500`);
-    res.json({ orders: r.rows });
-  } catch (e) {
-    console.error('list failed', e.message);
-    res.status(500).json({ error: 'list failed' });
-  }
-});
-
-app.post('/api/orders/clear', async (req, res) => {
-  if (!checkCode((req.body || {}).code)) return res.status(401).json({ error: 'auth required' });
-  if (!pool) return res.status(503).json({ error: 'no database configured' });
-  try {
-    const r = await pool.query('DELETE FROM el_sheikh_orders');
-    res.json({ ok: true, deleted: r.rowCount });
-  } catch (e) {
-    console.error('clear failed', e.message);
-    res.status(500).json({ error: 'clear failed' });
-  }
-});
-
-app.get('/admin', (req, res) => {
-  let html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
-  const boot = '<script>window.addEventListener("load",function(){try{openAdmin();}catch(e){}setTimeout(function(){var o=document.getElementById("adminOverlay");if(!o||!o.classList.contains("open")){location.hash="#/sheikh-control-763e";}},400);});</script></body>';
-  html = html.replace('</body>', boot);
-  res.type('html').send(html);
-});
-
 app.get('/healthz', (req, res) => res.json({ ok: true, db: !!pool }));
 
-app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
-app.get('/index.html', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+const CUSTOMER_HTML = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8')
+  .replace('</head>', '<style>#adminOverlay{display:none !important}</style></head>');
+
+app.get('/', (req, res) => res.type('html').send(CUSTOMER_HTML));
+app.get('/index.html', (req, res) => res.type('html').send(CUSTOMER_HTML));
 
 const port = process.env.PORT || 3000;
 initDb()
