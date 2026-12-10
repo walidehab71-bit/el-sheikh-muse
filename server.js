@@ -82,6 +82,18 @@ app.get('/api/orders', async (req, res) => {
   }
 });
 
+app.post('/api/orders/clear', async (req, res) => {
+  if (!checkCode((req.body || {}).code)) return res.status(401).json({ error: 'auth required' });
+  if (!pool) return res.status(503).json({ error: 'no database configured' });
+  try {
+    const r = await pool.query('DELETE FROM el_sheikh_orders');
+    res.json({ ok: true, deleted: r.rowCount });
+  } catch (e) {
+    console.error('clear failed', e.message);
+    res.status(500).json({ error: 'clear failed' });
+  }
+});
+
 app.get('/admin', (req, res) => {
   let html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
   const boot = '<script>window.addEventListener("load",function(){try{openAdmin();}catch(e){}setTimeout(function(){var o=document.getElementById("adminOverlay");if(!o||!o.classList.contains("open")){location.hash="#/sheikh-control-763e";}},400);});</script></body>';
